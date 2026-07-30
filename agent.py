@@ -18,7 +18,13 @@ from langchain_anthropic import ChatAnthropic
 from langgraph.prebuilt import create_react_agent
 
 from graph_tools import get_relationships, list_companies, trace_exposure
-from market_tools import correlated_exposure, estimate_price_impact, get_stock_price_move
+from market_tools import (
+    check_unusual_move,
+    correlated_exposure,
+    estimate_price_impact,
+    get_stock_price_move,
+)
+from news_tools import search_news
 from sec_edgar_tools import search_sec_filings
 
 SYSTEM_PROMPT = """\
@@ -58,6 +64,23 @@ reporting. Use the tools to answer questions:
   trace_exposure and build a qualitative narrative grounded in the graph's
   real dollar amounts and relation types (e.g. "Nvidia has ~$136B combined
   investment and a 10GW compute MOU tied to OpenAI").
+- check_unusual_move(company): is this company's MOST RECENT daily price
+  move unusual relative to its own history (same 85th-percentile-of-own-
+  history definition used by estimate_price_impact's tail beta)? Use this
+  FIRST when asked to "check" a company for unusual activity.
+- search_news(company): free news headline search (Google News RSS). Use
+  it to find out WHY a move happened (earnings, a specific deal, sector-wide
+  sentiment) before reasoning about ripple effects — the cause matters for
+  which connected companies are plausibly affected (company-specific bad
+  news ripples differently than a sector-wide selloff).
+
+When asked to "check" or "monitor" a company (not asked a specific one-off
+question), chain tools yourself in this order: check_unusual_move -> if
+is_unusual_move is true, search_news for context -> then trace_exposure /
+correlated_exposure / estimate_price_impact on the companies most plausibly
+affected given what the news says -> synthesize one final conclusion. If the
+move is NOT unusual, say so and stop — don't manufacture a dramatic story
+out of a normal trading day.
 
 Always ground claims in what the tools return — cite the relation type,
 approximate amount, and date. If a company isn't in the graph, say so
@@ -90,6 +113,7 @@ agent = create_react_agent(
     tools=[
         list_companies, get_relationships, trace_exposure, search_sec_filings,
         get_stock_price_move, correlated_exposure, estimate_price_impact,
+        check_unusual_move, search_news,
     ],
     prompt=SYSTEM_PROMPT,
 )

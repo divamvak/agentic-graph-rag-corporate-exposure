@@ -53,11 +53,18 @@ market_tools.py     — grounds traversal in REAL stock data (yfinance):
                       get_stock_price_move (actual price change),
                       correlated_exposure (trace_exposure + historical
                       return-correlation for every publicly traded company
-                      in the path), and estimate_price_impact (historical
-                      BETA — full-period and tail-conditional — applied to
-                      origin's actual move, public-to-public pairs only)
-agent.py            — LangGraph ReAct agent wired to all seven tools; decides
-                      which to call and how many hops to trace
+                      in the path), estimate_price_impact (historical BETA
+                      — full-period and tail-conditional — applied to
+                      origin's actual move, public-to-public pairs only),
+                      and check_unusual_move (is today's move a stress day
+                      relative to the company's own history?)
+news_tools.py       — search_news: free Google News RSS lookup, so the
+                      agent can find out WHY a move happened before
+                      reasoning about ripple effects
+agent.py            — LangGraph ReAct agent wired to all nine tools; when
+                      asked to "check" a company, chains check_unusual_move
+                      -> search_news -> trace_exposure/correlated_exposure/
+                      estimate_price_impact on its own, end to end
 ```
 
 The agent is **agentic**, not a fixed pipeline: it decides on its own how
@@ -84,6 +91,7 @@ registration needed otherwise.
 .venv/bin/python agent.py "Verify the Microsoft-OpenAI relationship against an SEC filing."
 .venv/bin/python agent.py "Which companies connected to Nvidia are most correlated with it, and how have their stocks actually moved over 6 months?"
 .venv/bin/python agent.py "If Nvidia crashed hard, how would AMD be affected? And how would OpenAI be affected?"
+.venv/bin/python agent.py "Check CoreWeave for any unusual price activity, explain why if so, and what it means for connected companies."
 ```
 
 ## Example
@@ -110,7 +118,10 @@ registration needed otherwise.
 - **~30 hand-curated edges**, not a live, continuously-updated feed. Amounts
   and dates are as publicly reported at compile time (2026-07-30) and are
   approximate — treat `search_sec_filings` results as the closer-to-primary
-  source, and the seed dataset as a compiled starting point.
+  source, and the seed dataset as a compiled starting point. Confirmed live:
+  a `check_unusual_move` -> `search_news` run surfaced a CoreWeave loan tied
+  to Anthropic that isn't in `seed_data.py` yet — the agent correctly flagged
+  the gap instead of pretending its graph was complete.
 - Adding a new relationship means hand-editing `seed_data.py` with a real,
   checkable `source_url` — intentionally not an automated scrape, to keep
   every edge verifiable.

@@ -64,10 +64,22 @@ market_tools.py     — yfinance-backed tools (get_stock_price_move,
                       DIRECTLY origin→target regardless of hop count, with
                       the graph path kept separate as the "why", not folded
                       into the number.
+                      check_unusual_move flags whether the LATEST daily move
+                      is a stress day relative to the company's own history
+                      (same 85th-percentile definition as the tail beta,
+                      shared via `_percentile_threshold`).
+news_tools.py       — search_news: free Google News RSS (no key), used to
+                      explain WHY a move happened before reasoning about
+                      ripple effects.
 agent.py            — LangGraph agent (create_react_agent) wired to all
-                      seven tools, answers natural-language multi-hop
+                      nine tools, answers natural-language multi-hop
                       exposure questions, both qualitative (who) and
-                      quantitative (how much, public-to-public pairs only)
+                      quantitative (how much, public-to-public pairs only).
+                      Also handles "check company X" prompts by chaining
+                      check_unusual_move -> search_news -> exposure tools on
+                      its own (agentic, not a hardcoded pipeline) — live
+                      test caught a real CoreWeave-Anthropic loan missing
+                      from seed_data.py and reported the gap plainly.
 ```
 
 ## Conventions

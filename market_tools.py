@@ -120,12 +120,21 @@ def _beta(target_returns: list[float], origin_returns: list[float]) -> float | N
         return None
 
 
+def _percentile_threshold(values: list[float], percentile: float) -> float | None:
+    """Value at `percentile` (0-1) of the sorted absolute values — the same
+    definition of "unusual move" used both for tail-conditional beta and for
+    check_unusual_move, so the two stay consistent with each other."""
+    if not values:
+        return None
+    abs_sorted = sorted(abs(v) for v in values)
+    return abs_sorted[min(int(len(abs_sorted) * percentile), len(abs_sorted) - 1)]
+
+
 def _tail_subset(origin_returns: list[float], target_returns: list[float], percentile: float = 0.85) -> tuple[list[float], list[float]]:
     """Only the days where the origin itself moved more than usual (tail/stress days)."""
-    if not origin_returns:
+    threshold = _percentile_threshold(origin_returns, percentile)
+    if threshold is None:
         return [], []
-    abs_sorted = sorted(abs(r) for r in origin_returns)
-    threshold = abs_sorted[min(int(len(abs_sorted) * percentile), len(abs_sorted) - 1)]
     idx = [i for i, r in enumerate(origin_returns) if abs(r) >= threshold]
     return [origin_returns[i] for i in idx], [target_returns[i] for i in idx]
 
@@ -219,6 +228,58 @@ def correlated_exposure(company: str, max_hops: int = 2, period: str = "6mo") ->
         "origin_pct_change": origin_move,
         "period": period,
         "connected_companies": results,
+    }
+
+
+@tool
+def check_unusual_move(company: str, period: str = "6mo") -> dict:
+    """
+    Check whether `company`'s MOST RECENT single-day price move is unusual
+    relative to its own trading history over `period` — i.e. whether today
+    is a "stress day" for this stock (same 85th-percentile-of-own-history
+    definition used by estimate_price_impact's tail-conditional beta, so the
+    two stay consistent). Use this FIRST when asked to "check" a company for
+    unusual activity: if is_unusual is true, follow up with search_news to
+    find out why, then trace_exposure/correlated_exposure/estimate_price_impact
+    to reason about which connected companies would plausibly be affected.
+    Privately held companies have no price — reports that plainly.
+    """
+    node = _resolve(company)
+    if node is None:
+        return {"error": f"'{company}' not found in the graph."}
+    ticker = TICKERS.get(node)
+    if ticker is None:
+        return {
+            "company": GRAPH.nodes[node]["name"],
+            "publicly_traded": False,
+            "note": "Privately held (or a joint venture) — no stock price exists to check.",
+        }
+
+    closes = _daily_closes(ticker, period)
+    returns = _daily_returns(closes)
+    if len(returns) < 6:
+        return {"error": f"Not enough price history for {ticker} to establish a baseline."}
+
+    latest_return = returns[-1]
+    history = returns[:-1]  # threshold from prior days only, not including today
+    threshold = _percentile_threshold(history, 0.85)
+    is_unusual = threshold is not None and abs(latest_return) >= threshold
+    percentile_rank = round(
+        sum(1 for r in history if abs(r) <= abs(latest_return)) / len(history) * 100
+    )
+
+    return {
+        "company": GRAPH.nodes[node]["name"],
+        "ticker": ticker,
+        "latest_date": max(closes),
+        "latest_daily_pct_change": round(latest_return * 100, 2),
+        "is_unusual_move": is_unusual,
+        "percentile_vs_own_history": percentile_rank,
+        "note": (
+            f"Today's move is larger than {percentile_rank}% of this company's daily moves "
+            f"over the last {period}." if is_unusual else
+            f"Within normal range — larger than only {percentile_rank}% of recent daily moves."
+        ),
     }
 
 
