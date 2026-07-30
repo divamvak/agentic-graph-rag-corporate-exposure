@@ -23,6 +23,7 @@ omits them, and tools report that plainly rather than guessing a proxy.
 """
 
 import statistics
+from functools import lru_cache
 
 import yfinance as yf
 from langchain_core.tools import tool
@@ -45,7 +46,18 @@ TICKERS = {
 }
 
 
+@lru_cache(maxsize=64)
 def _daily_closes(ticker: str, period: str) -> dict[str, float]:
+    """
+    Cached per (ticker, period) for the lifetime of one agent run/process —
+    multiple tools (correlated_exposure, estimate_price_impact,
+    check_unusual_move) commonly re-fetch the SAME origin ticker's history
+    within a single question; this avoids redundant yfinance HTTP round
+    trips (the actual latency bottleneck here, per cost-latency review —
+    much bigger than the LLM call overhead). No cross-run persistence/TTL
+    needed: each `agent.py` invocation is a fresh process, so "latest price"
+    staleness across runs is a non-issue.
+    """
     hist = yf.Ticker(ticker).history(period=period)
     if hist.empty:
         return {}
