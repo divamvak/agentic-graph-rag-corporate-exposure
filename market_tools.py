@@ -1,0 +1,183 @@
+"""
+market_tools.py — grounds graph traversal in REAL stock price data (yfinance),
+so "how much would company Y be affected" has an actual number behind it
+instead of a qualitative guess.
+
+Two things, kept deliberately separate:
+  1. ACTUAL price move — what really happened to a stock over a period.
+  2. HISTORICAL correlation — how tightly two stocks' daily returns have
+     moved together historically (Pearson correlation of daily returns,
+     same deterministic approach as `btc_correlation` in this workspace's
+     crypto-signal-agent project: stdlib `statistics.correlation`, no
+     numpy/scipy needed, returns None on a zero-variance/insufficient-data
+     series instead of crashing).
+
+This is NOT a predictive model. Correlation describes how two stocks have
+historically co-moved — it is not a causal estimate of "if X drops 8%, Y
+will drop 0.6*8%". The agent is instructed to present it as evidence, not
+a forecast.
+
+Coverage gap (real, not hidden): private companies in the graph (OpenAI,
+Anthropic, xAI, MGX, the Stargate JV) have no public stock — TICKERS simply
+omits them, and tools report that plainly rather than guessing a proxy.
+"""
+
+import statistics
+
+import yfinance as yf
+from langchain_core.tools import tool
+
+from graph_tools import GRAPH, _resolve, trace_exposure
+
+# Only nodes with a real, tradable public stock. Private companies (openai,
+# anthropic, xai, mgx) and the stargate joint venture are deliberately absent.
+TICKERS = {
+    "microsoft": "MSFT",
+    "nvidia": "NVDA",
+    "oracle": "ORCL",
+    "amazon": "AMZN",
+    "google": "GOOGL",
+    "amd": "AMD",
+    "broadcom": "AVGO",
+    "akamai": "AKAM",
+    "coreweave": "CRWV",
+    "softbank": "9984.T",  # Tokyo Stock Exchange
+}
+
+
+def _daily_closes(ticker: str, period: str) -> dict[str, float]:
+    hist = yf.Ticker(ticker).history(period=period)
+    if hist.empty:
+        return {}
+    return {
+        idx.strftime("%Y-%m-%d"): float(close)
+        for idx, close in hist["Close"].items()
+    }
+
+
+def _pct_change(closes: dict[str, float]) -> float | None:
+    if len(closes) < 2:
+        return None
+    dates = sorted(closes)
+    first, last = closes[dates[0]], closes[dates[-1]]
+    if first == 0:
+        return None
+    return round((last - first) / first * 100, 2)
+
+
+def _daily_returns(closes: dict[str, float]) -> list[float]:
+    dates = sorted(closes)
+    values = [closes[d] for d in dates]
+    return [
+        (values[i] - values[i - 1]) / values[i - 1]
+        for i in range(1, len(values))
+        if values[i - 1] != 0
+    ]
+
+
+def _correlation(closes_a: dict[str, float], closes_b: dict[str, float]) -> float | None:
+    common = sorted(set(closes_a) & set(closes_b))
+    if len(common) < 4:
+        return None
+    a = [closes_a[d] for d in common]
+    b = [closes_b[d] for d in common]
+    ra = [(a[i] - a[i - 1]) / a[i - 1] for i in range(1, len(a)) if a[i - 1] != 0]
+    rb = [(b[i] - b[i - 1]) / b[i - 1] for i in range(1, len(b)) if b[i - 1] != 0]
+    if len(ra) < 3 or len(rb) < 3 or len(ra) != len(rb):
+        return None
+    try:
+        return round(statistics.correlation(ra, rb), 3)
+    except statistics.StatisticsError:
+        return None  # zero-variance series (flat price)
+
+
+@tool
+def get_stock_price_move(company: str, period: str = "5d") -> dict:
+    """
+    Get a public company's ACTUAL stock price change over `period` (yfinance
+    period string, e.g. "1d", "5d", "1mo", "3mo", "6mo", "1y"). If the
+    company is privately held (e.g. OpenAI, Anthropic, xAI, MGX) or is the
+    Stargate joint venture, reports that plainly — there is no stock price.
+    """
+    node = _resolve(company)
+    if node is None:
+        return {"error": f"'{company}' not found in the graph."}
+    ticker = TICKERS.get(node)
+    if ticker is None:
+        return {
+            "company": GRAPH.nodes[node]["name"],
+            "publicly_traded": False,
+            "note": "Privately held (or a joint venture) — no public stock price exists.",
+        }
+    closes = _daily_closes(ticker, period)
+    if not closes:
+        return {"error": f"No price data returned for {ticker} (yfinance)."}
+    return {
+        "company": GRAPH.nodes[node]["name"],
+        "ticker": ticker,
+        "publicly_traded": True,
+        "period": period,
+        "pct_change": _pct_change(closes),
+        "latest_close": closes[max(closes)],
+        "latest_date": max(closes),
+    }
+
+
+@tool
+def correlated_exposure(company: str, max_hops: int = 2, period: str = "6mo") -> dict:
+    """
+    Combine graph traversal with REAL market data: for `company` and every
+    other company reachable within `max_hops` in the exposure graph, report
+    (a) that company's actual stock price change over `period`, and (b) the
+    historical correlation of its daily returns with `company`'s daily
+    returns over the same period — both computed from real yfinance price
+    history, not estimated. Only covers companies that are publicly traded;
+    privately held companies in the path are listed but marked as having no
+    price data. Use this when the user asks "how much" a collapse/move would
+    affect connected companies, not just "who" is exposed.
+    """
+    node = _resolve(company)
+    if node is None:
+        return {"error": f"'{company}' not found in the graph."}
+    origin_ticker = TICKERS.get(node)
+    if origin_ticker is None:
+        return {
+            "error": f"{GRAPH.nodes[node]['name']} is not publicly traded — "
+                     "no price history exists to correlate against."
+        }
+
+    exposure = trace_exposure.invoke({"company": company, "max_hops": max_hops})
+    origin_closes = _daily_closes(origin_ticker, period)
+    origin_move = _pct_change(origin_closes)
+
+    results = []
+    for hop, entries in exposure.get("exposure_by_hop", {}).items():
+        for entry in entries:
+            neighbor_node = _resolve(entry["company"])
+            neighbor_ticker = TICKERS.get(neighbor_node) if neighbor_node else None
+            if neighbor_ticker is None:
+                results.append({
+                    "company": entry["company"],
+                    "hops": hop,
+                    "connected_via": entry["connected_via"],
+                    "publicly_traded": False,
+                })
+                continue
+            neighbor_closes = _daily_closes(neighbor_ticker, period)
+            results.append({
+                "company": entry["company"],
+                "ticker": neighbor_ticker,
+                "hops": hop,
+                "connected_via": entry["connected_via"],
+                "publicly_traded": True,
+                "pct_change_same_period": _pct_change(neighbor_closes),
+                "historical_return_correlation": _correlation(origin_closes, neighbor_closes),
+            })
+
+    return {
+        "origin": GRAPH.nodes[node]["name"],
+        "origin_ticker": origin_ticker,
+        "origin_pct_change": origin_move,
+        "period": period,
+        "connected_companies": results,
+    }

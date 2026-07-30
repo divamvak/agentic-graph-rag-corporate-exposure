@@ -18,6 +18,7 @@ from langchain_anthropic import ChatAnthropic
 from langgraph.prebuilt import create_react_agent
 
 from graph_tools import get_relationships, list_companies, trace_exposure
+from market_tools import correlated_exposure, get_stock_price_move
 from sec_edgar_tools import search_sec_filings
 
 SYSTEM_PROMPT = """\
@@ -34,12 +35,27 @@ reporting. Use the tools to answer questions:
 - search_sec_filings: look up the primary-source SEC filing (10-K/8-K) for
   a specific relationship, when the user wants it verified beyond the
   seed dataset's citation.
+- get_stock_price_move: a public company's ACTUAL stock price change over a
+  period (yfinance). Reports plainly when a company is privately held.
+- correlated_exposure: combines graph traversal with REAL market data —
+  for every company connected to the origin within N hops, its actual price
+  move over a period AND its historical return-correlation with the origin,
+  both computed from real price history. Use this whenever the user asks
+  "how much" a move/collapse would affect connected companies, not just
+  "who" is exposed — it's the quantitative counterpart to trace_exposure.
 
 Always ground claims in what the tools return — cite the relation type,
 approximate amount, and date. If a company isn't in the graph, say so
 plainly rather than guessing. For "who is exposed if X collapses" questions,
 call trace_exposure and explain the hop-distance and the specific chain of
 relationships, not just a bare list of names — the path IS the evidence.
+
+IMPORTANT about correlated_exposure: correlation is NOT causation and NOT a
+forecast. A 0.5 historical correlation does not mean "a 10% move in the
+origin causes a 5% move in the connected company" — present it as evidence
+of historical co-movement, never as a prediction. Privately held companies
+in a path (OpenAI, Anthropic, xAI, MGX, the Stargate JV) have no stock price
+— say so, don't invent one.
 """
 
 llm = ChatAnthropic(model="claude-sonnet-5")
@@ -49,7 +65,10 @@ llm = ChatAnthropic(model="claude-sonnet-5")
 # elsewhere in this workspace's other on-chain agent projects).
 agent = create_react_agent(
     llm,
-    tools=[list_companies, get_relationships, trace_exposure, search_sec_filings],
+    tools=[
+        list_companies, get_relationships, trace_exposure, search_sec_filings,
+        get_stock_price_move, correlated_exposure,
+    ],
     prompt=SYSTEM_PROMPT,
 )
 
