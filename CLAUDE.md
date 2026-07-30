@@ -48,9 +48,15 @@ seed_data.py       — hand-curated relationships (company, relation, target,
                       amount, date, source_url), the ground truth of the graph
 sec_edgar_tools.py — SEC EDGAR full-text search, for citing/verifying edges
 graph_tools.py      — networkx graph built from seed_data.py + @tool functions
-                      (get_relationships, find_path, most_exposed) for the agent
-agent.py            — LangGraph agent (create_react_agent) wired to graph_tools,
-                      answers natural-language multi-hop exposure questions
+                      (list_companies, get_relationships, trace_exposure) for the agent
+market_tools.py     — yfinance-backed tools (get_stock_price_move,
+                      correlated_exposure): grounds "how much" questions in
+                      real price history + historical return-correlation.
+                      TICKERS only covers publicly traded nodes on purpose —
+                      never invent a proxy price for a private company.
+agent.py            — LangGraph agent (create_react_agent) wired to all six
+                      tools, answers natural-language multi-hop exposure
+                      questions, both qualitative (who) and quantitative (how much)
 ```
 
 ## Conventions

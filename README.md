@@ -49,8 +49,14 @@ graph_tools.py      — builds a networkx graph from seed_data.py, exposes
                       trace_exposure (multi-hop traversal)
 sec_edgar_tools.py  — search_sec_filings: free SEC EDGAR full-text search,
                       to cite/verify a relationship against a primary filing
-agent.py            — LangGraph ReAct agent wired to all four tools;
-                      decides which to call and how many hops to trace
+market_tools.py     — grounds traversal in REAL stock data (yfinance):
+                      get_stock_price_move (actual price change) and
+                      correlated_exposure (trace_exposure + historical
+                      return-correlation for every publicly traded company
+                      in the path) — the quantitative "how much", not just
+                      "who"
+agent.py            — LangGraph ReAct agent wired to all six tools; decides
+                      which to call and how many hops to trace
 ```
 
 The agent is **agentic**, not a fixed pipeline: it decides on its own how
@@ -75,6 +81,7 @@ registration needed otherwise.
 .venv/bin/python agent.py "If OpenAI collapsed, who would be exposed and how?"
 .venv/bin/python agent.py "How is Anthropic connected to OpenAI, if at all?"
 .venv/bin/python agent.py "Verify the Microsoft-OpenAI relationship against an SEC filing."
+.venv/bin/python agent.py "Which companies connected to Nvidia are most correlated with it, and how have their stocks actually moved over 6 months?"
 ```
 
 ## Example
@@ -105,6 +112,12 @@ registration needed otherwise.
 - Adding a new relationship means hand-editing `seed_data.py` with a real,
   checkable `source_url` — intentionally not an automated scrape, to keep
   every edge verifiable.
+- **Correlation is not causation, and not a forecast.** `correlated_exposure`
+  reports how tightly two stocks' daily returns have historically moved
+  together — never presented (in the prompt or the output) as "if X moves
+  N%, Y will move `correlation * N`%". Only publicly traded companies have
+  price data; private companies (OpenAI, Anthropic, xAI, MGX) and the
+  Stargate JV are listed in a path but flagged as having none.
 
 ## Disclaimer
 
