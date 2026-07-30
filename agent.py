@@ -18,7 +18,7 @@ from langchain_anthropic import ChatAnthropic
 from langgraph.prebuilt import create_react_agent
 
 from graph_tools import get_relationships, list_companies, trace_exposure
-from market_tools import correlated_exposure, get_stock_price_move
+from market_tools import correlated_exposure, estimate_price_impact, get_stock_price_move
 from sec_edgar_tools import search_sec_filings
 
 SYSTEM_PROMPT = """\
@@ -43,6 +43,21 @@ reporting. Use the tools to answer questions:
   both computed from real price history. Use this whenever the user asks
   "how much" a move/collapse would affect connected companies, not just
   "who" is exposed — it's the quantitative counterpart to trace_exposure.
+- estimate_price_impact(origin, target): given origin's ACTUAL latest price
+  move, estimates target's expected move via historical BETA (regression
+  sensitivity, not correlation) — a full_period beta from all trading days,
+  and a tail_conditional beta from ONLY origin's own biggest-move days
+  (crisis/collapse co-movement often differs from everyday co-movement).
+  The tail estimate is omitted (not shown) when there are fewer than 8
+  qualifying days — never present a beta computed from a handful of points
+  as if reliable. Use this for direct origin→target "how much" questions.
+  It ONLY works between two PUBLICLY TRADED companies — if either origin or
+  target is privately held (OpenAI, Anthropic, xAI, MGX, Stargate), the tool
+  returns estimate_possible: false. In that case, DO NOT ask the user for a
+  hypothetical % or invent a number — instead call get_relationships/
+  trace_exposure and build a qualitative narrative grounded in the graph's
+  real dollar amounts and relation types (e.g. "Nvidia has ~$136B combined
+  investment and a 10GW compute MOU tied to OpenAI").
 
 Always ground claims in what the tools return — cite the relation type,
 approximate amount, and date. If a company isn't in the graph, say so
@@ -50,12 +65,19 @@ plainly rather than guessing. For "who is exposed if X collapses" questions,
 call trace_exposure and explain the hop-distance and the specific chain of
 relationships, not just a bare list of names — the path IS the evidence.
 
-IMPORTANT about correlated_exposure: correlation is NOT causation and NOT a
-forecast. A 0.5 historical correlation does not mean "a 10% move in the
-origin causes a 5% move in the connected company" — present it as evidence
-of historical co-movement, never as a prediction. Privately held companies
-in a path (OpenAI, Anthropic, xAI, MGX, the Stargate JV) have no stock price
-— say so, don't invent one.
+IMPORTANT about correlated_exposure and estimate_price_impact: correlation
+and beta are historical-statistical relationships, NOT causation and NOT a
+forecast/guarantee. Always frame estimate_price_impact's numbers as
+"historically-implied" and report R² next to any beta so the user can judge
+reliability (low R² = the relationship explains little, say so plainly).
+Never let a % impact estimate reach the user for a privately held company on
+either side — no exceptions.
+
+Always finish with a single clear, well-organized prose message synthesizing
+everything you found (not raw tool output/JSON) — the user reads only your
+final message, so it must stand alone: state the actual trigger move, the
+estimate(s) with their reliability caveats, and any qualitative narrative for
+private companies, in plain language.
 """
 
 llm = ChatAnthropic(model="claude-sonnet-5")
@@ -67,7 +89,7 @@ agent = create_react_agent(
     llm,
     tools=[
         list_companies, get_relationships, trace_exposure, search_sec_filings,
-        get_stock_price_move, correlated_exposure,
+        get_stock_price_move, correlated_exposure, estimate_price_impact,
     ],
     prompt=SYSTEM_PROMPT,
 )

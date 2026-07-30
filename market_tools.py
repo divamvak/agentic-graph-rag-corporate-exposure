@@ -91,6 +91,45 @@ def _correlation(closes_a: dict[str, float], closes_b: dict[str, float]) -> floa
         return None  # zero-variance series (flat price)
 
 
+def _aligned_returns(closes_origin: dict[str, float], closes_target: dict[str, float]) -> tuple[list[float], list[float]]:
+    """Daily returns for both series, aligned on shared dates only."""
+    common = sorted(set(closes_origin) & set(closes_target))
+    if len(common) < 5:
+        return [], []
+    o = [closes_origin[d] for d in common]
+    t = [closes_target[d] for d in common]
+    ro = [(o[i] - o[i - 1]) / o[i - 1] for i in range(1, len(o)) if o[i - 1] != 0]
+    rt = [(t[i] - t[i - 1]) / t[i - 1] for i in range(1, len(t)) if t[i - 1] != 0]
+    n = min(len(ro), len(rt))
+    return ro[:n], rt[:n]
+
+
+def _beta(target_returns: list[float], origin_returns: list[float]) -> float | None:
+    """beta of target on origin = Cov(target, origin) / Var(origin)."""
+    if len(origin_returns) < 3 or len(origin_returns) != len(target_returns):
+        return None
+    try:
+        var_o = statistics.variance(origin_returns)
+        if var_o == 0:
+            return None
+        mean_o = statistics.fmean(origin_returns)
+        mean_t = statistics.fmean(target_returns)
+        cov = sum((o - mean_o) * (t - mean_t) for o, t in zip(origin_returns, target_returns)) / (len(origin_returns) - 1)
+        return round(cov / var_o, 3)
+    except statistics.StatisticsError:
+        return None
+
+
+def _tail_subset(origin_returns: list[float], target_returns: list[float], percentile: float = 0.85) -> tuple[list[float], list[float]]:
+    """Only the days where the origin itself moved more than usual (tail/stress days)."""
+    if not origin_returns:
+        return [], []
+    abs_sorted = sorted(abs(r) for r in origin_returns)
+    threshold = abs_sorted[min(int(len(abs_sorted) * percentile), len(abs_sorted) - 1)]
+    idx = [i for i, r in enumerate(origin_returns) if abs(r) >= threshold]
+    return [origin_returns[i] for i in idx], [target_returns[i] for i in idx]
+
+
 @tool
 def get_stock_price_move(company: str, period: str = "5d") -> dict:
     """
@@ -181,3 +220,90 @@ def correlated_exposure(company: str, max_hops: int = 2, period: str = "6mo") ->
         "period": period,
         "connected_companies": results,
     }
+
+
+@tool
+def estimate_price_impact(origin: str, target: str, period: str = "6mo") -> dict:
+    """
+    Estimate how much `target`'s stock would move given `origin`'s ACTUAL
+    latest price move, using historical beta (regression sensitivity) —
+    NOT correlation. Two estimates are returned when possible:
+
+    - full_period: beta computed from ALL trading days in `period`.
+    - tail_conditional: beta computed ONLY from days where `origin` itself
+      had an unusually large move (its own ~85th percentile) — because
+      everyday co-movement and crisis/collapse co-movement are often
+      different (correlations tend to rise in stress). Only returned if
+      at least 8 such days exist in the window; otherwise omitted with a
+      note, rather than showing a beta computed from a handful of points.
+
+    If `origin` OR `target` is a privately held company (e.g. OpenAI,
+    Anthropic, xAI, MGX) or the Stargate joint venture, NO price-based
+    estimate is possible — there is no stock to compute a beta against.
+    This tool returns that fact plainly instead of guessing. In that case,
+    call get_relationships or trace_exposure instead and build a
+    qualitative, dollar-amount-grounded narrative from the graph data
+    (e.g. "Nvidia has ~$136B combined investment tied to OpenAI").
+
+    Always report R² (= correlation²) alongside beta: it measures how much
+    of the DAILY co-movement is explained — not a guarantee, and it says
+    nothing about tail/crisis behavior (that's what tail_conditional is for).
+    Present both estimates as historically-implied, never as a forecast.
+    """
+    origin_node, target_node = _resolve(origin), _resolve(target)
+    if origin_node is None:
+        return {"error": f"'{origin}' not found in the graph."}
+    if target_node is None:
+        return {"error": f"'{target}' not found in the graph."}
+
+    origin_ticker = TICKERS.get(origin_node)
+    target_ticker = TICKERS.get(target_node)
+    if origin_ticker is None or target_ticker is None:
+        private = GRAPH.nodes[origin_node]["name"] if origin_ticker is None else GRAPH.nodes[target_node]["name"]
+        return {
+            "estimate_possible": False,
+            "reason": f"{private} is privately held (or a joint venture) — no stock price exists, "
+                      "so no beta/price-impact estimate can be computed in either direction. "
+                      "Use get_relationships/trace_exposure for a qualitative, dollar-grounded exposure narrative instead.",
+        }
+
+    origin_closes = _daily_closes(origin_ticker, period)
+    target_closes = _daily_closes(target_ticker, period)
+    if not origin_closes or not target_closes:
+        return {"error": "No price data returned from yfinance for one or both tickers."}
+
+    origin_move = _pct_change(origin_closes)
+    ro, rt = _aligned_returns(origin_closes, target_closes)
+
+    full_beta = _beta(rt, ro)
+    full_r2 = None
+    corr = _correlation(origin_closes, target_closes)
+    if corr is not None:
+        full_r2 = round(corr ** 2, 3)
+
+    tail_ro, tail_rt = _tail_subset(ro, rt)
+    tail_beta = _beta(tail_rt, tail_ro) if len(tail_ro) >= 8 else None
+    tail_n = len(tail_ro)
+
+    result = {
+        "origin": GRAPH.nodes[origin_node]["name"],
+        "target": GRAPH.nodes[target_node]["name"],
+        "period": period,
+        "origin_actual_pct_change": origin_move,
+        "sample_size_days": len(ro),
+        "full_period_beta": full_beta,
+        "full_period_r_squared": full_r2,
+        "full_period_estimated_target_pct_change": (
+            round(full_beta * origin_move, 2) if full_beta is not None and origin_move is not None else None
+        ),
+        "tail_conditional_beta": tail_beta,
+        "tail_conditional_sample_size": tail_n,
+        "tail_conditional_estimated_target_pct_change": (
+            round(tail_beta * origin_move, 2) if tail_beta is not None and origin_move is not None else None
+        ),
+    }
+    if tail_beta is None:
+        result["tail_conditional_note"] = (
+            f"Only {tail_n} stress-day observations in this window (need >=8) — tail estimate omitted, not shown as unreliable number."
+        )
+    return result

@@ -50,13 +50,24 @@ sec_edgar_tools.py — SEC EDGAR full-text search, for citing/verifying edges
 graph_tools.py      — networkx graph built from seed_data.py + @tool functions
                       (list_companies, get_relationships, trace_exposure) for the agent
 market_tools.py     — yfinance-backed tools (get_stock_price_move,
-                      correlated_exposure): grounds "how much" questions in
-                      real price history + historical return-correlation.
-                      TICKERS only covers publicly traded nodes on purpose —
-                      never invent a proxy price for a private company.
-agent.py            — LangGraph agent (create_react_agent) wired to all six
-                      tools, answers natural-language multi-hop exposure
-                      questions, both qualitative (who) and quantitative (how much)
+                      correlated_exposure, estimate_price_impact): grounds
+                      "how much" questions in real price history. TICKERS
+                      only covers publicly traded nodes on purpose — never
+                      invent a proxy price for a private company.
+                      estimate_price_impact uses BETA (regression), not raw
+                      correlation, with a full-period AND a tail-conditional
+                      variant (only origin's own biggest-move days — everyday
+                      and crisis co-movement differ). Reviewed via a Fable
+                      second-opinion pass (30 Jul 2026) before implementing —
+                      rejected relationship-type/hop-decay multipliers as
+                      unfounded invented constants; beta is always computed
+                      DIRECTLY origin→target regardless of hop count, with
+                      the graph path kept separate as the "why", not folded
+                      into the number.
+agent.py            — LangGraph agent (create_react_agent) wired to all
+                      seven tools, answers natural-language multi-hop
+                      exposure questions, both qualitative (who) and
+                      quantitative (how much, public-to-public pairs only)
 ```
 
 ## Conventions

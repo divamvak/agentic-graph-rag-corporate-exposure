@@ -50,12 +50,13 @@ graph_tools.py      — builds a networkx graph from seed_data.py, exposes
 sec_edgar_tools.py  — search_sec_filings: free SEC EDGAR full-text search,
                       to cite/verify a relationship against a primary filing
 market_tools.py     — grounds traversal in REAL stock data (yfinance):
-                      get_stock_price_move (actual price change) and
+                      get_stock_price_move (actual price change),
                       correlated_exposure (trace_exposure + historical
                       return-correlation for every publicly traded company
-                      in the path) — the quantitative "how much", not just
-                      "who"
-agent.py            — LangGraph ReAct agent wired to all six tools; decides
+                      in the path), and estimate_price_impact (historical
+                      BETA — full-period and tail-conditional — applied to
+                      origin's actual move, public-to-public pairs only)
+agent.py            — LangGraph ReAct agent wired to all seven tools; decides
                       which to call and how many hops to trace
 ```
 
@@ -82,6 +83,7 @@ registration needed otherwise.
 .venv/bin/python agent.py "How is Anthropic connected to OpenAI, if at all?"
 .venv/bin/python agent.py "Verify the Microsoft-OpenAI relationship against an SEC filing."
 .venv/bin/python agent.py "Which companies connected to Nvidia are most correlated with it, and how have their stocks actually moved over 6 months?"
+.venv/bin/python agent.py "If Nvidia crashed hard, how would AMD be affected? And how would OpenAI be affected?"
 ```
 
 ## Example
@@ -112,12 +114,18 @@ registration needed otherwise.
 - Adding a new relationship means hand-editing `seed_data.py` with a real,
   checkable `source_url` — intentionally not an automated scrape, to keep
   every edge verifiable.
-- **Correlation is not causation, and not a forecast.** `correlated_exposure`
-  reports how tightly two stocks' daily returns have historically moved
-  together — never presented (in the prompt or the output) as "if X moves
-  N%, Y will move `correlation * N`%". Only publicly traded companies have
-  price data; private companies (OpenAI, Anthropic, xAI, MGX) and the
-  Stargate JV are listed in a path but flagged as having none.
+- **Correlation/beta are historical statistics, not forecasts.**
+  `estimate_price_impact` uses beta (regression sensitivity), not raw
+  correlation — including a *tail-conditional* beta computed only from the
+  origin's own biggest-move days, since everyday co-movement and
+  crisis-day co-movement often differ. It's omitted (not shown as an
+  unreliable number) when fewer than 8 such days exist in the window. R² is
+  always reported alongside so reliability is visible, not hidden.
+  **It only works between two publicly traded companies.** If either side
+  is privately held (OpenAI, Anthropic, xAI, MGX) or the Stargate JV, the
+  tool returns `estimate_possible: false` rather than inventing a number —
+  the agent falls back to a qualitative, dollar-amount-grounded narrative
+  from the graph itself instead.
 
 ## Disclaimer
 
