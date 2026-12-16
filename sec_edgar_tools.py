@@ -44,15 +44,15 @@ def _filing_index_url(cik: str, accession_no: str) -> str:
 
 
 @tool
-def search_sec_filings(company_name: str, mentioned_entity: str, forms: str = "10-K,8-K") -> dict:
+def search_sec_filings(company_name: str, mentioned_entity: str, forms: str = "10-K,10-Q,8-K,S-1,S-1/A") -> dict:
     """
     Search SEC EDGAR full-text search for filings by/about `company_name`
     that mention `mentioned_entity` (e.g. company_name="Microsoft",
     mentioned_entity="OpenAI") — used to find the primary-source filing that
     backs up a claimed corporate relationship.
 
-    forms: comma-separated form types to restrict to (default 10-K and 8-K,
-    the most likely to disclose a material investment/partnership).
+    forms: comma-separated form types to restrict to. The default covers
+    annual/quarterly reports, material events and IPO prospectuses.
 
     Returns up to 5 matching filings with issuer name, form type, filing
     date, and a direct URL to the filing index on sec.gov.

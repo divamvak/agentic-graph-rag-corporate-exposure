@@ -29,15 +29,14 @@ Two "already-built" graph sources were considered and rejected first:
 - **A scraped news pipeline** — rejected: unverifiable, noisy, and this
   project's entire value proposition is trustworthy multi-hop claims.
 
-Instead, `seed_data.py` hand-curates the ~30 relationships that make up the
-real, heavily-reported deal web of this era — each one grounded in a
-`source_url` (compiled from a live pull of Wikipedia's OpenAI/Anthropic
-articles, which cite Reuters/WSJ/Bloomberg/company disclosures). For a
+Instead, `seed_data.py` hand-curates the ~45 relationships that make up the
+real, heavily-reported deal web of this era — each one with a `source_url`
+(company announcements, press coverage, Wikipedia) and a `status`. For a
 stronger, primary-source citation, `sec_edgar_tools.py` looks up the actual
 SEC 10-K/8-K filing behind any relationship where one side is a public
 company (Microsoft, Nvidia, Oracle, Amazon, Google, AMD, Broadcom, Akamai —
-private companies like OpenAI/Anthropic never file directly, but their major
-deals are visible through the public counterparty's disclosures).
+a private company like OpenAI has no public filings yet, but its major deals
+are visible through the public counterparty's disclosures).
 
 ## Architecture
 
@@ -94,18 +93,56 @@ registration needed otherwise.
 .venv/bin/python agent.py "Check CoreWeave for any unusual price activity, explain why if so, and what it means for connected companies."
 ```
 
+## Tests
+
+Offline, with no API keys:
+
+```bash
+.venv/bin/python -m unittest discover tests
+```
+
 ## Example
 
-> **Q: If OpenAI collapsed tomorrow, who would be exposed and how?**
->
-> The agent traces direct (1-hop) exposure — Microsoft ($13B+ invested, 27%
-> equity stake, $250B Azure commitment, revenue share), Nvidia (~$137B
-> combined investment), SoftBank ($70B), Amazon ($100B), Oracle ($300B
-> compute contract), CoreWeave, AMD, Broadcom, Stargate JV — then continues
-> to 2nd-hop exposure (MGX via the Stargate JV; Anthropic *indirectly*, via
-> shared investor Amazon) and 3rd-hop (Google/xAI/Akamai, via Anthropic).
-> Each claim carries the specific relationship, amount, and date pulled from
-> the graph — the traversal path is the evidence, not just a name list.
+`trace_exposure("OpenAI", max_hops=3)` on the 2026-12-16 data:
+
+| Distance | Companies |
+|---|---|
+| 1 hop | Microsoft, Nvidia, Amazon, SoftBank, Oracle, CoreWeave, Google, Broadcom, AMD, Stargate JV |
+| 2 hops | Anthropic, MGX |
+| 3 hops | SpaceX (incl. xAI), Nscale, Lambda, Akamai |
+
+No edge links OpenAI to Anthropic. Anthropic appears at 2 hops because they
+share seven direct partners: AMD, Amazon, Broadcom, CoreWeave, Google, Microsoft and Nvidia. That is the answer a vector search cannot give, because
+no single document states it.
+
+Amounts are summed in code and kept apart by status. For Amazon and OpenAI:
+investment $15B `committed` and $35B `up_to`; cloud contract $138B `committed`.
+
+## What changed in December 2026
+
+The first version of the data (2026-07-30) was less than five months old and
+already wrong. Reviewing it turned up two kinds of problems:
+
+**The world moved.** Anthropic went public (Nasdaq: ANT, 2026-11-19) and xAI
+became part of SpaceX (SPCX), but the tools still answered "privately held, no
+stock price". Large compute contracts were missing.
+
+**Some edges were wrong from the start:**
+
+- "Up to $15B from Microsoft and Nvidia together" was stored as $15B each.
+- Amazon's $50B in OpenAI was counted twice: once as talks, once as the deal.
+- A $100B Nvidia letter of intent was added to real investments ("~$137B").
+- Whole funding rounds were credited to a single investor.
+- A $30B Azure purchase was stored as an Nvidia contract.
+
+**Two tools had bugs:** `estimate_price_impact` applied a daily beta to a
+six-month move, and `trace_exposure` kept only the first route it found to each
+company.
+
+**What prevents a repeat:** every amount has a `status` (`completed`,
+`committed`, `up_to`, `not_final`), totals are computed in code per status, every
+graph tool returns the age of the data and warns after 60 days, and offline
+tests cover the double counting, the split investment and both tool bugs.
 
 ## Limitations (by design)
 
@@ -115,13 +152,13 @@ registration needed otherwise.
   preserved on each edge so the agent can explain the mechanism, not just
   the fact of exposure — but this is not a financial risk model with real
   loss-given-default math.
-- **~30 hand-curated edges**, not a live, continuously-updated feed. Amounts
-  and dates are as publicly reported at compile time (2026-07-30) and are
-  approximate — treat `search_sec_filings` results as the closer-to-primary
-  source, and the seed dataset as a compiled starting point. Confirmed live:
-  a `check_unusual_move` -> `search_news` run surfaced a CoreWeave loan tied
-  to Anthropic that isn't in `seed_data.py` yet — the agent correctly flagged
-  the gap instead of pretending its graph was complete.
+- **A hand-curated snapshot, not a live feed.** Last full review: 2026-12-16
+  (`DATA_AS_OF`). Amounts are approximate, and some sources disagree (for
+  example on Microsoft's and Amazon's exact stakes). Figures from Anthropic's
+  S-1 come from press coverage, not from the filing itself; use
+  `search_sec_filings` to find the primary document.
+- **Answer quality has not been measured.** The tests cover the data rules and
+  the calculations, not the agent's written answers.
 - Adding a new relationship means hand-editing `seed_data.py` with a real,
   checkable `source_url` — intentionally not an automated scrape, to keep
   every edge verifiable.
@@ -132,9 +169,10 @@ registration needed otherwise.
   crisis-day co-movement often differ. It's omitted (not shown as an
   unreliable number) when fewer than 8 such days exist in the window. R² is
   always reported alongside so reliability is visible, not hidden.
-  **It only works between two publicly traded companies.** If either side
-  is privately held (OpenAI, Anthropic, xAI, MGX) or the Stargate JV, the
-  tool returns `estimate_possible: false` rather than inventing a number —
+  **It only works between two publicly traded companies with at least 60
+  shared trading days.** If either side is privately held (OpenAI, MGX) or the
+  Stargate JV, or listed too recently (Anthropic), the tool returns
+  `estimate_possible: false` rather than inventing a number —
   the agent falls back to a qualitative, dollar-amount-grounded narrative
   from the graph itself instead.
 

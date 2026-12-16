@@ -27,13 +27,13 @@ Two candidate "ready-made" graph sources were evaluated and rejected first:
   (unverifiable, noisy) for a project whose entire point is trustworthy
   multi-hop claims.
 
-**What we do instead:** the real graph of major AI deals is small (~20-30
+**What we do instead:** the real graph of major AI deals is small (~45
 edges) and well documented. `seed_data.py` hand-curates it, but every edge is
 **grounded in a citable source** — preferably an SEC filing (10-K/8-K) from
 whichever side of the deal is a public company (Microsoft, Nvidia, Oracle,
-Amazon, Google, SoftBank, CoreWeave). Private companies (OpenAI, Anthropic,
-xAI) never file with the SEC themselves, but their major deals are visible
-through the public counterparty's disclosures. `sec_edgar_tools.py` provides
+Amazon, Google, SoftBank, CoreWeave). OpenAI has no public filings yet, but its
+major deals are visible through the public counterparty's disclosures.
+Anthropic (ANT) and SpaceX incl. xAI (SPCX) are listed since 2026. `sec_edgar_tools.py` provides
 a full-text search helper to look up and cite the underlying filing.
 
 **SEC EDGAR access:** free, no API key, but the SEC's "Fair Access" policy
@@ -45,7 +45,8 @@ name/contact) — untagged requests get a `403`. Set `SEC_EDGAR_USER_AGENT` in
 
 ```
 seed_data.py       — hand-curated relationships (company, relation, target,
-                      amount, date, source_url), the ground truth of the graph
+                      amount, status, date, source_url) + DATA_AS_OF, the
+                      ground truth of the graph
 sec_edgar_tools.py — SEC EDGAR full-text search, for citing/verifying edges
 graph_tools.py      — networkx graph built from seed_data.py + @tool functions
                       (list_companies, get_relationships, trace_exposure) for the agent
@@ -68,6 +69,9 @@ market_tools.py     — yfinance-backed tools (get_stock_price_move,
                       is a stress day relative to the company's own history
                       (same 85th-percentile definition as the tail beta,
                       shared via `_percentile_threshold`).
+                      Beta is daily, so it is applied to the latest DAILY
+                      move only. Below MIN_HISTORY_DAYS (60) shared returns,
+                      beta/correlation are omitted (recent IPOs).
 news_tools.py       — search_news: free Google News RSS (no key), used to
                       explain WHY a move happened before reasoning about
                       ripple effects.
@@ -84,6 +88,11 @@ agent.py            — LangGraph agent (create_react_agent) wired to all
 
 ## Conventions
 
+- Amounts carry a `status`. Never add different statuses together, never store
+  a whole round as one investor's amount, and keep only the newest figure of a
+  contract. Totals are computed in `graph_tools.py`, not by the LLM.
+- Update `DATA_AS_OF` only after re-checking the whole list.
+- Run `.venv/bin/python -m unittest discover tests` after any change.
 - `.venv/bin/python` always (bare `python` not on PATH).
 - `load_dotenv()` — `.env` is gitignored, `.env.example` documents the shape.
 - LLM: `claude-sonnet-5` via `langchain-anthropic`, no `temperature=` kwarg

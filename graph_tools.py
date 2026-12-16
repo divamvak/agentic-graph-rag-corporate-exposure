@@ -18,10 +18,45 @@ different kinds — the direction/relation type is preserved as edge data so
 the agent can explain *how*, not just *that*.
 """
 
+from datetime import date
+
 import networkx as nx
 from langchain_core.tools import tool
 
-from seed_data import RELATIONSHIPS
+from seed_data import DATA_AS_OF, RELATIONSHIPS
+
+STALE_AFTER_DAYS = 60
+INVESTMENT_RELATIONS = {"investor_in", "equity_stake", "equity_option"}
+
+
+def _data_freshness(today: date | None = None) -> dict:
+    """How old the curated data is. Returned by every tool, so the agent can
+    say "as of ..." and never presents an old snapshot as today's facts."""
+    age = ((today or date.today()) - date.fromisoformat(DATA_AS_OF)).days
+    info = {"data_as_of": DATA_AS_OF, "age_days": age}
+    if age > STALE_AFTER_DAYS:
+        info["warning"] = (
+            f"The graph data is {age} days old. Deals, stakes and listings may have "
+            "changed: tell the user, and check search_news before relying on it."
+        )
+    return info
+
+
+def _totals_by_counterparty(node: str) -> dict:
+    """Dollar totals per counterparty, kept apart by kind and by status. Summed
+    here, in code, so the LLM never adds a firm amount to a ceiling. Amounts
+    with status not_final are left out."""
+    totals: dict = {}
+    for rel in RELATIONSHIPS:
+        if node not in (rel["source"], rel["target"]):
+            continue
+        if rel["amount_usd_b"] is None or rel["status"] == "not_final":
+            continue
+        other = rel["target_name"] if rel["source"] == node else rel["source_name"]
+        kind = "investment" if rel["relation"] in INVESTMENT_RELATIONS else "commercial"
+        bucket = totals.setdefault(other, {}).setdefault(f"{kind}_usd_b", {})
+        bucket[rel["status"]] = round(bucket.get(rel["status"], 0) + rel["amount_usd_b"], 2)
+    return totals
 
 
 def build_graph() -> nx.MultiDiGraph:
@@ -33,6 +68,7 @@ def build_graph() -> nx.MultiDiGraph:
             rel["source"], rel["target"],
             relation=rel["relation"],
             amount_usd_b=rel["amount_usd_b"],
+            status=rel["status"],
             date=rel["date"],
             description=rel["description"],
             source_url=rel["source_url"],
@@ -62,11 +98,54 @@ def _edge_summary(a: str, b: str, data: dict) -> dict:
         "from": GRAPH.nodes[a]["name"],
         "to": GRAPH.nodes[b]["name"],
         "relation": data["relation"],
+        "meaning": _sentence(a, b, data),
         "amount_usd_b": data["amount_usd_b"],
+        "status": data["status"],
         "date": data["date"],
         "description": data["description"],
         "source_url": data["source_url"],
     }
+
+
+# Full sentences, not arrows: a live run read "OpenAI --equity_option--> AMD"
+# backwards and told the user that AMD holds an option on OpenAI.
+RELATION_SENTENCES = {
+    "investor_in": "{a} invested in {b}",
+    "equity_stake": "{a} owns shares of {b}",
+    "equity_option": "{a} holds an option to buy shares of {b}",
+    "revenue_share": "{a} pays a share of its revenue to {b}",
+    "compute_supplier": "{a} sells computing capacity to {b}",
+    "chip_supplier": "{a} supplies chips to {b}",
+    "joint_venture_partner": "{a} is a partner in {b}",
+}
+
+# Only completed money was "invested".
+INVESTMENT_BY_STATUS = {
+    "completed": "{a} invested in {b}",
+    "committed": "{a} agreed to invest in {b}",
+    "up_to": "{a} may invest more in {b}, up to a limit",
+    "not_final": "{a} announced an intention to invest in {b}, never finalized",
+}
+
+
+def _sentence(u: str, v: str, data: dict) -> str:
+    template = RELATION_SENTENCES[data["relation"]]
+    if data["relation"] == "investor_in":
+        template = INVESTMENT_BY_STATUS[data["status"]]
+    text = template.format(a=GRAPH.nodes[u]["name"], b=GRAPH.nodes[v]["name"])
+    amount = data["amount_usd_b"]
+    detail = data["status"] if amount is None else f"{data['status']}, ${amount:g}B"
+    return f"{text} ({detail})"
+
+
+def _links(a: str, b: str) -> list[str]:
+    """Every relationship between two companies, in both directions."""
+    return [
+        _sentence(u, v, d)
+        for u, v in ((a, b), (b, a))
+        if GRAPH.has_edge(u, v)
+        for d in GRAPH.get_edge_data(u, v).values()
+    ]
 
 
 @tool
@@ -79,7 +158,8 @@ def list_companies() -> dict:
     return {
         "companies": sorted(
             {data["name"] for _, data in GRAPH.nodes(data=True)}
-        )
+        ),
+        "freshness": _data_freshness(),
     }
 
 
@@ -89,7 +169,12 @@ def get_relationships(company: str) -> dict:
     Get every direct (1-hop) relationship a company has in the graph — both
     what it does TO other companies (investor in, supplies compute to...)
     and what other companies do TO it. Each relationship includes the dollar
-    amount (if reported), date, and a source_url for verification.
+    amount (if reported), its status, date, and a source_url for verification.
+
+    status: completed (invested/held), committed (firm, signed or announced),
+    up_to (a ceiling: conditional or cancellable), not_final (intention only).
+    totals_by_counterparty is already summed per status: quote those numbers,
+    never add amounts yourself and never merge two statuses into one figure.
     """
     node = _resolve(company)
     if node is None:
@@ -101,6 +186,8 @@ def get_relationships(company: str) -> dict:
         "company": GRAPH.nodes[node]["name"],
         "relationships_from_this_company": outgoing,
         "relationships_to_this_company": incoming,
+        "totals_by_counterparty": _totals_by_counterparty(node),
+        "freshness": _data_freshness(),
     }
 
 
@@ -113,9 +200,9 @@ def trace_exposure(company: str, max_hops: int = 2) -> dict:
     exposure link (an investor loses value, a compute customer loses supply,
     a supplier loses a customer — all are "exposure", just different kinds).
 
-    Returns companies grouped by hop-distance, each with the specific chain
-    of relationships connecting them back to `company` (so the reasoning is
-    checkable, not just a bare list of names).
+    Returns companies grouped by hop-distance. `reached_through` lists every
+    company one step closer that links to it, and `connected_via` the
+    relationships themselves, so the reasoning is checkable.
     """
     node = _resolve(company)
     if node is None:
@@ -131,33 +218,25 @@ def trace_exposure(company: str, max_hops: int = 2) -> dict:
     hops_result: dict[int, list[dict]] = {}
 
     for hop in range(1, max_hops + 1):
-        next_frontier = []
-        hop_entries = []
+        # Collect EVERY route into each company found at this distance, not only
+        # the first one: how many separate links lead to it is part of the answer.
+        routes: dict[str, dict[str, list[str]]] = {}
         for current in frontier:
             for neighbor in undirected.neighbors(current):
-                if neighbor in visited:
-                    continue
-                visited.add(neighbor)
-                next_frontier.append(neighbor)
-                # collect the actual relation(s) connecting current -> neighbor
-                edge_data = []
-                if GRAPH.has_edge(current, neighbor):
-                    edge_data += [
-                        f"{GRAPH.nodes[current]['name']} --{d['relation']}--> {GRAPH.nodes[neighbor]['name']}"
-                        for d in GRAPH.get_edge_data(current, neighbor).values()
-                    ]
-                if GRAPH.has_edge(neighbor, current):
-                    edge_data += [
-                        f"{GRAPH.nodes[neighbor]['name']} --{d['relation']}--> {GRAPH.nodes[current]['name']}"
-                        for d in GRAPH.get_edge_data(neighbor, current).values()
-                    ]
-                hop_entries.append({
-                    "company": GRAPH.nodes[neighbor]["name"],
-                    "connected_via": edge_data,
-                })
+                if neighbor not in visited:
+                    routes.setdefault(neighbor, {})[current] = _links(current, neighbor)
+        visited.update(routes)
+        frontier = list(routes)
+        hop_entries = [
+            {
+                "company": GRAPH.nodes[company]["name"],
+                "reached_through": [GRAPH.nodes[c]["name"] for c in via],
+                "connected_via": [link for links in via.values() for link in links],
+            }
+            for company, via in routes.items()
+        ]
         if hop_entries:
             hops_result[hop] = hop_entries
-        frontier = next_frontier
         if not frontier:
             break
 
@@ -165,4 +244,5 @@ def trace_exposure(company: str, max_hops: int = 2) -> dict:
         "origin": GRAPH.nodes[node]["name"],
         "max_hops_requested": max_hops,
         "exposure_by_hop": hops_result,
+        "freshness": _data_freshness(),
     }

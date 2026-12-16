@@ -17,9 +17,13 @@ historically co-moved — it is not a causal estimate of "if X drops 8%, Y
 will drop 0.6*8%". The agent is instructed to present it as evidence, not
 a forecast.
 
-Coverage gap (real, not hidden): private companies in the graph (OpenAI,
-Anthropic, xAI, MGX, the Stargate JV) have no public stock — TICKERS simply
-omits them, and tools report that plainly rather than guessing a proxy.
+Coverage gap (real, not hidden): private companies in the graph (OpenAI, MGX,
+Nscale, Lambda, the Stargate JV) have no public stock — TICKERS simply omits
+them, and tools report that plainly rather than guessing a proxy.
+
+Recently listed companies are a second gap: Anthropic (ANT) has traded since
+2026-11-19. With fewer than MIN_HISTORY_DAYS shared daily returns, correlation
+and beta are omitted, not shown as if they were reliable.
 """
 
 import statistics
@@ -30,9 +34,13 @@ from langchain_core.tools import tool
 
 from graph_tools import GRAPH, _resolve, trace_exposure
 
+MIN_HISTORY_DAYS = 60
+
 # Only nodes with a real, tradable public stock. Private companies (openai,
-# anthropic, xai, mgx) and the stargate joint venture are deliberately absent.
+# mgx, nscale, lambda) and the stargate joint venture are deliberately absent.
 TICKERS = {
+    "anthropic": "ANT",   # Nasdaq, since 2026-11-19
+    "spacex": "SPCX",     # Nasdaq; includes xAI since the 2026 merger
     "microsoft": "MSFT",
     "nvidia": "NVDA",
     "oracle": "ORCL",
@@ -64,6 +72,7 @@ def _daily_closes(ticker: str, period: str) -> dict[str, float]:
     return {
         idx.strftime("%Y-%m-%d"): float(close)
         for idx, close in hist["Close"].items()
+        if close == close  # skip NaN rows (e.g. market holidays)
     }
 
 
@@ -151,12 +160,19 @@ def _tail_subset(origin_returns: list[float], target_returns: list[float], perce
     return [origin_returns[i] for i in idx], [target_returns[i] for i in idx]
 
 
+def _short_history_note(days: int) -> str:
+    return (
+        f"Only {days} shared daily returns (need >={MIN_HISTORY_DAYS}), e.g. because of a recent "
+        "listing: correlation/beta omitted. Any price change covers only the days available."
+    )
+
+
 @tool
 def get_stock_price_move(company: str, period: str = "5d") -> dict:
     """
     Get a public company's ACTUAL stock price change over `period` (yfinance
     period string, e.g. "1d", "5d", "1mo", "3mo", "6mo", "1y"). If the
-    company is privately held (e.g. OpenAI, Anthropic, xAI, MGX) or is the
+    company is privately held (e.g. OpenAI, MGX) or is the
     Stargate joint venture, reports that plainly — there is no stock price.
     """
     node = _resolve(company)
@@ -224,6 +240,8 @@ def correlated_exposure(company: str, max_hops: int = 2, period: str = "6mo") ->
                 })
                 continue
             neighbor_closes = _daily_closes(neighbor_ticker, period)
+            shared_days = len(_aligned_returns(origin_closes, neighbor_closes)[0])
+            enough = shared_days >= MIN_HISTORY_DAYS
             results.append({
                 "company": entry["company"],
                 "ticker": neighbor_ticker,
@@ -231,7 +249,11 @@ def correlated_exposure(company: str, max_hops: int = 2, period: str = "6mo") ->
                 "connected_via": entry["connected_via"],
                 "publicly_traded": True,
                 "pct_change_same_period": _pct_change(neighbor_closes),
-                "historical_return_correlation": _correlation(origin_closes, neighbor_closes),
+                "shared_history_days": shared_days,
+                "historical_return_correlation": (
+                    _correlation(origin_closes, neighbor_closes) if enough else None
+                ),
+                **({} if enough else {"note": _short_history_note(shared_days)}),
             })
 
     return {
@@ -280,9 +302,10 @@ def check_unusual_move(company: str, period: str = "6mo") -> dict:
         sum(1 for r in history if abs(r) <= abs(latest_return)) / len(history) * 100
     )
 
-    return {
+    result = {
         "company": GRAPH.nodes[node]["name"],
         "ticker": ticker,
+        "baseline_days": len(history),
         "latest_date": max(closes),
         "latest_daily_pct_change": round(latest_return * 100, 2),
         "is_unusual_move": is_unusual,
@@ -293,13 +316,18 @@ def check_unusual_move(company: str, period: str = "6mo") -> dict:
             f"Within normal range — larger than only {percentile_rank}% of recent daily moves."
         ),
     }
+    if len(history) < MIN_HISTORY_DAYS:
+        result["baseline_warning"] = (
+            f"Baseline is only {len(history)} trading days: treat 'unusual' as a weak signal."
+        )
+    return result
 
 
 @tool
 def estimate_price_impact(origin: str, target: str, period: str = "6mo") -> dict:
     """
     Estimate how much `target`'s stock would move given `origin`'s ACTUAL
-    latest price move, using historical beta (regression sensitivity) —
+    latest DAILY price move, using historical beta of daily returns (regression sensitivity) —
     NOT correlation. Two estimates are returned when possible:
 
     - full_period: beta computed from ALL trading days in `period`.
@@ -310,13 +338,18 @@ def estimate_price_impact(origin: str, target: str, period: str = "6mo") -> dict
       at least 8 such days exist in the window; otherwise omitted with a
       note, rather than showing a beta computed from a handful of points.
 
+    `period` is only the window beta is measured on. Beta comes from daily
+    returns, so it is applied to a one-day move, never to the change over the
+    whole period. If the two stocks share too little history (recent IPO),
+    no beta is returned.
+
     If `origin` OR `target` is a privately held company (e.g. OpenAI,
-    Anthropic, xAI, MGX) or the Stargate joint venture, NO price-based
+    MGX) or the Stargate joint venture, NO price-based
     estimate is possible — there is no stock to compute a beta against.
     This tool returns that fact plainly instead of guessing. In that case,
     call get_relationships or trace_exposure instead and build a
     qualitative, dollar-amount-grounded narrative from the graph data
-    (e.g. "Nvidia has ~$136B combined investment tied to OpenAI").
+    (use totals_by_counterparty, and keep the statuses apart).
 
     Always report R² (= correlation²) alongside beta: it measures how much
     of the DAILY co-movement is explained — not a guarantee, and it says
@@ -345,8 +378,20 @@ def estimate_price_impact(origin: str, target: str, period: str = "6mo") -> dict
     if not origin_closes or not target_closes:
         return {"error": "No price data returned from yfinance for one or both tickers."}
 
-    origin_move = _pct_change(origin_closes)
+    origin_returns = _daily_returns(origin_closes)
+    if not origin_returns:
+        return {"error": f"Not enough price history for {origin_ticker}."}
+    origin_move = round(origin_returns[-1] * 100, 2)
     ro, rt = _aligned_returns(origin_closes, target_closes)
+    if len(ro) < MIN_HISTORY_DAYS:
+        return {
+            "origin": GRAPH.nodes[origin_node]["name"],
+            "target": GRAPH.nodes[target_node]["name"],
+            "estimate_possible": False,
+            "origin_latest_daily_pct_change": origin_move,
+            "origin_latest_date": max(origin_closes),
+            "reason": _short_history_note(len(ro)),
+        }
 
     full_beta = _beta(rt, ro)
     full_r2 = None
@@ -361,17 +406,19 @@ def estimate_price_impact(origin: str, target: str, period: str = "6mo") -> dict
     result = {
         "origin": GRAPH.nodes[origin_node]["name"],
         "target": GRAPH.nodes[target_node]["name"],
-        "period": period,
-        "origin_actual_pct_change": origin_move,
+        "estimate_possible": True,
+        "beta_window": period,
+        "origin_latest_daily_pct_change": origin_move,
+        "origin_latest_date": max(origin_closes),
         "sample_size_days": len(ro),
         "full_period_beta": full_beta,
         "full_period_r_squared": full_r2,
-        "full_period_estimated_target_pct_change": (
+        "full_period_estimated_target_daily_pct_change": (
             round(full_beta * origin_move, 2) if full_beta is not None and origin_move is not None else None
         ),
         "tail_conditional_beta": tail_beta,
         "tail_conditional_sample_size": tail_n,
-        "tail_conditional_estimated_target_pct_change": (
+        "tail_conditional_estimated_target_daily_pct_change": (
             round(tail_beta * origin_move, 2) if tail_beta is not None and origin_move is not None else None
         ),
     }
