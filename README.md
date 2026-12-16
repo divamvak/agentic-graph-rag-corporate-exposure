@@ -29,7 +29,7 @@ Two "already-built" graph sources were considered and rejected first:
 - **A scraped news pipeline** — rejected: unverifiable, noisy, and this
   project's entire value proposition is trustworthy multi-hop claims.
 
-Instead, `seed_data.py` hand-curates the ~45 relationships that make up the
+Instead, `seed_data.py` hand-curates the ~60 relationships that make up the
 real, heavily-reported deal web of this era — each one with a `source_url`
 (company announcements, press coverage, Wikipedia) and a `status`. For a
 stronger, primary-source citation, `sec_edgar_tools.py` looks up the actual
@@ -108,8 +108,8 @@ Offline, with no API keys:
 | Distance | Companies |
 |---|---|
 | 1 hop | Microsoft, Nvidia, Amazon, SoftBank, Oracle, CoreWeave, Google, Broadcom, AMD, Stargate JV |
-| 2 hops | Anthropic, MGX |
-| 3 hops | SpaceX (incl. xAI), Nscale, Lambda, Akamai |
+| 2 hops | Anthropic, SpaceX (incl. xAI), Nscale, Lambda, MGX |
+| 3 hops | Akamai |
 
 No edge links OpenAI to Anthropic. Anthropic appears at 2 hops because they
 share seven direct partners: AMD, Amazon, Broadcom, CoreWeave, Google, Microsoft and Nvidia. That is the answer a vector search cannot give, because
@@ -159,6 +159,8 @@ tests cover the double counting, the split investment and both tool bugs.
   `search_sec_filings` to find the primary document.
 - **Answer quality has not been measured.** The tests cover the data rules and
   the calculations, not the agent's written answers.
+- **Selection bias.** The deals were collected around OpenAI and Anthropic, so
+  those two sit at the center by design. That is not evidence about the market.
 - Adding a new relationship means hand-editing `seed_data.py` with a real,
   checkable `source_url` — intentionally not an automated scrape, to keep
   every edge verifiable.

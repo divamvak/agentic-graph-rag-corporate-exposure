@@ -27,7 +27,7 @@ Two candidate "ready-made" graph sources were evaluated and rejected first:
   (unverifiable, noisy) for a project whose entire point is trustworthy
   multi-hop claims.
 
-**What we do instead:** the real graph of major AI deals is small (~45
+**What we do instead:** the real graph of major AI deals is small (~60
 edges) and well documented. `seed_data.py` hand-curates it, but every edge is
 **grounded in a citable source** — preferably an SEC filing (10-K/8-K) from
 whichever side of the deal is a public company (Microsoft, Nvidia, Oracle,
